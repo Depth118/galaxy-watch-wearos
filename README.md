@@ -32,6 +32,12 @@ Deep sleep partially works.
 
 ## Before you flash
 
+- **Turn off Reactivation Lock and remove your Samsung account from the watch.**
+  Do this in Tizen before you start, in the Galaxy Wearable app or the watch's
+  settings. With the lock on, the bootloader refuses the package with *"Custom
+  binary blocked by Reactivation Lock"* and the watch stays in download mode. To
+  recover, flash Samsung's stock firmware (`R800XXU1GWE2`, which the lock allows),
+  sign in to Tizen, turn the lock off, then install again.
 - The install replaces all of Tizen and writes Samsung's factory bootloader, from
   the combination firmware. To go back to Tizen, flash stock firmware with Odin.
 - The install does not touch the watch's factory data, which holds its Bluetooth
@@ -44,6 +50,7 @@ Deep sleep partially works.
 You need these:
 
 - the watch, charged above 50 %
+- Reactivation Lock off and no Samsung account on the watch (see above)
 - a PC with Wi-Fi and Python 3
 - this repository, for `installer/netodin.py`
 - `R800-WearOS.zip` from the [releases page](../../releases), unzipped to
