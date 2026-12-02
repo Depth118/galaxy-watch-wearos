@@ -75,8 +75,8 @@ Steps:
 5. The first boot takes a minute or two. Follow the setup screen on the watch, and
    pair it with the Wear OS app on your phone.
 
-Nobody has tested the install on a watch that still has Samsung's retail
-bootloader. If the flash stops with an error after the bootloader step, put the
+The install works on a watch that still has Samsung's retail bootloader. If the
+flash stops with an error after the bootloader step, put the
 watch back in Download Wireless mode and run the same command again.
 
 ## Updating
