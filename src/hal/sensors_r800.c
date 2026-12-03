@@ -14,9 +14,11 @@
  * can legitimately be 0: lux, heart rate).
  *
  * Loaded by android.hardware.sensors@1.0-impl (hw_get_module("sensors"),
- * ro.hardware=r800). Scales are from Tizen's /usr/etc/sensor.xml for the parts
- * on this board: LSM6DSL (accel 0.244 mg/LSB, gyro 70 mdps/LSB), LPS25H
- * (pressure raw/4096 hPa), TSL2584 (lux computed by the driver), PPS960 (HR).
+ * ro.hardware=r800). Parts as the SSP driver names them (/sys/class/sensors/
+ * <x>_sensor/name): LSM6DSO, LPS22H, TSL2584, PPS960. Scales are from Tizen's
+ * /usr/etc/sensor.xml, whose LSM6DSL / LPS25H entries match these parts: accel
+ * 0.244 mg/LSB, gyro 70 mdps/LSB, pressure raw/4096 hPa; lux is computed by the
+ * driver.
  * Sensors: accelerometer, gyroscope (+ uncalibrated with the hub's bias), barometer,
  * light, heart rate; wrist tilt, ungaze (wrist down), off-body and step counter /
  * step detector from the hub's context algorithms.
@@ -242,17 +244,17 @@ static struct hub_sensor hub[H_COUNT] = {
 };
 
 static const struct sensor_t sensor_list[] = {
-	{ .name = "LSM6DSL Accelerometer", .vendor = "STMicroelectronics", .version = 1,
+	{ .name = "LSM6DSO Accelerometer", .vendor = "STMicroelectronics", .version = 1,
 	  .handle = H_ACCEL, .type = SENSOR_TYPE_ACCELEROMETER,
 	  .maxRange = 8.0f * GRAVITY_EARTH, .resolution = 0.000244f * GRAVITY_EARTH, .power = 0.25f,
 	  .minDelay = 10000, .stringType = SENSOR_STRING_TYPE_ACCELEROMETER,
 	  .maxDelay = 1000000, .flags = SENSOR_FLAG_CONTINUOUS_MODE },
-	{ .name = "LSM6DSL Gyroscope", .vendor = "STMicroelectronics", .version = 1,
+	{ .name = "LSM6DSO Gyroscope", .vendor = "STMicroelectronics", .version = 1,
 	  .handle = H_GYRO, .type = SENSOR_TYPE_GYROSCOPE,
 	  .maxRange = 2000.0f * (float)M_PI / 180.0f, .resolution = 0.070f * (float)M_PI / 180.0f,
 	  .power = 0.9f, .minDelay = 10000, .stringType = SENSOR_STRING_TYPE_GYROSCOPE,
 	  .maxDelay = 1000000, .flags = SENSOR_FLAG_CONTINUOUS_MODE },
-	{ .name = "LPS25H Barometer", .vendor = "STMicroelectronics", .version = 1,
+	{ .name = "LPS22H Barometer", .vendor = "STMicroelectronics", .version = 1,
 	  .handle = H_PRESSURE, .type = SENSOR_TYPE_PRESSURE,
 	  .maxRange = 1260.0f, .resolution = 1.0f / 4096.0f, .power = 0.03f,
 	  .minDelay = 40000, .stringType = SENSOR_STRING_TYPE_PRESSURE,
@@ -270,7 +272,7 @@ static const struct sensor_t sensor_list[] = {
 	  /* up to 30 min: sensorservice clamps slower requests to maxDelay, and a
 	     slow request is what selects burst mode (see hr_update) */
 	  .maxDelay = 1800000000, .flags = SENSOR_FLAG_ON_CHANGE_MODE },
-	{ .name = "LSM6DSL Gyroscope Uncalibrated", .vendor = "STMicroelectronics", .version = 1,
+	{ .name = "LSM6DSO Gyroscope Uncalibrated", .vendor = "STMicroelectronics", .version = 1,
 	  .handle = H_GYRO_UNCAL, .type = SENSOR_TYPE_GYROSCOPE_UNCALIBRATED,
 	  .maxRange = 2000.0f * (float)M_PI / 180.0f, .resolution = 0.070f * (float)M_PI / 180.0f,
 	  .power = 0.9f, .minDelay = 10000, .stringType = SENSOR_STRING_TYPE_GYROSCOPE_UNCALIBRATED,
