@@ -287,6 +287,10 @@ if [ -n "$SW" ]; then
     echo 100 > /proc/sys/vm/swappiness
     # kswapd starts earlier (default 10): fewer direct-reclaim stalls (UI jank)
     echo 40 > /proc/sys/vm/watermark_scale_factor
+    # zram swap: no read-ahead (page-cluster 3 = 8 pages per swap-in, mostly
+    # decompressing pages nobody asked for). Measured: cold app launch
+    # ~1.1 s -> ~0.8 s, refaults during a launch/scroll test 22k -> <2k.
+    echo 0 > /proc/sys/vm/page-cluster
 fi
 
 # ---- GPU. CONFIG_MALI_SEC_UTILIZATION is on in the kernel config now, so the
@@ -537,6 +541,11 @@ fi
     # CPU power-down idle state is disabled by default in the cpuidle driver;
     # with it (and SICD) both cores power down when idle.
     for c in 0 1; do echo 0 > /sys/devices/system/cpu/cpu$c/cpuidle/state1/disable 2>/dev/null; done
+    # Keep both cores online. The Exynos hotplug driver has no load policy here,
+    # so CPU1 otherwise stays offline and everything shares one core (tile
+    # swipes: 99th-percentile frame 200 ms -> 31 ms, CPU pressure halved). Idle
+    # cores still power down (state1 above) and suspend still takes CPU1 down.
+    echo 2 > /sys/power/cpuhotplug/min_online_cpu 2>/dev/null
 
     # /data is only 190 MB: Play Store keeps re-downloading an update (35-57 MB a
     # try) that can never install, until writes fail with ENOSPC (overlays, prefs

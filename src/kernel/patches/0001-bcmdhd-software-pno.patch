@@ -1,0 +1,271 @@
+bcmdhd: emulate scheduled scan (PNO) with timed escans on the BCM43012
+
+The SM-R800's BCM43012 firmware has no PFN ("pfn_set failed -23",
+NL80211 START_SCHED_SCAN returns EINVAL). Android 11 has no software PNO
+fallback: WifiConnectivityManager retries the scheduled scan every ~2 s with
+a wakeup alarm whenever Wi-Fi is on but disconnected, so the watch never
+reaches deep sleep and screen-off Wi-Fi never reconnects to a known network.
+
+r800_swpno: sched_scan_start stores the request and runs one ordinary escan
+per interval (Android's, min 30 s, default 60 s) from an ALARM_BOOTTIME timer
+with an 8 s wakeup source; results are reported through the existing escan
+path as sched scan results. Skipped while connected or while another scan
+runs. Runtime switch: /sys/module/bcmdhd/parameters/r800_swpno (1 = on).
+
+Tested on an SM-R800: screen off, Wi-Fi off/on -> PnoScanListener onResults
+and reconnected in 9 s, 0 "Failed to start pno scan" (before: none, 2 s loop).
+
+Apply after r800-wearos.patch.
+
+diff --git a/drivers/net/wireless/bcmdhd/wl_cfgscan.c b/drivers/net/wireless/bcmdhd/wl_cfgscan.c
+index 1fae1e766..c45221dc6 100644
+--- a/drivers/net/wireless/bcmdhd/wl_cfgscan.c
++++ b/drivers/net/wireless/bcmdhd/wl_cfgscan.c
+@@ -80,6 +80,10 @@
+ #include "dhd_rtt.h"
+ #endif /* RTT_SUPPORT */
+ 
++#ifdef WL_SCHED_SCAN
++static bool r800_swpno_is_active(void);	/* r800 software PNO, see below */
++#endif
++
+ #define ACTIVE_SCAN 1
+ #define PASSIVE_SCAN 0
+ 
+@@ -2700,7 +2704,8 @@ s32 wl_notify_escan_complete(struct bcm_cfg80211 *cfg,
+ 		/* Mark target scan as done */
+ 		cfg->sched_scan_running = FALSE;
+ 
+-		if (cfg->bss_list && (cfg->bss_list->count == 0)) {
++		/* r800 software PNO keeps its request across empty scans */
++		if (cfg->bss_list && (cfg->bss_list->count == 0) && !r800_swpno_is_active()) {
+ #ifndef DHD_PNO_RESTART
+ 			WL_INFORM_MEM(("bss list empty. report sched_scan_stop\n"));
+ 			/* Indicated sched scan stopped so that user space
+@@ -3404,6 +3409,188 @@ is_ssid_in_list(struct cfg80211_ssid *ssid, struct cfg80211_ssid *ssid_list, int
+ 	return FALSE;
+ }
+ 
++/*
++ * r800 software PNO.
++ *
++ * The SM-R800's BCM43012 firmware has no PFN: "pfn_set failed -23"
++ * (BCME_UNSUPPORTED) at init, and every dhd_dev_pno_set_for_ssid() fails, so
++ * NL80211_CMD_START_SCHED_SCAN returned -EINVAL. Android 11 has no software
++ * fallback: WifiConnectivityManager retried PNO every ~2 s with a wakeup alarm
++ * and never scanned, so with the screen off and Wi-Fi disconnected the watch
++ * neither rejoined a network nor slept.
++ *
++ * Instead, keep the request and run one ordinary escan per scan-plan interval
++ * from an ALARM_BOOTTIME timer (fires in suspend). The escan-complete path
++ * (wl_notify_escan_complete) reports it with cfg80211_sched_scan_results()
++ * because sched_scan_running is set, exactly like the firmware-PNO path in
++ * wl_notify_sched_scan_results(). wificond then reads the results and the
++ * framework matches its saved networks.
++ *
++ * /sys/module/bcmdhd/parameters/r800_swpno: 1 = emulate (default), 0 = stock.
++ */
++#include <linux/alarmtimer.h>
++#include <linux/pm_wakeup.h>
++#include <linux/workqueue.h>
++
++static int r800_swpno = 1;
++module_param(r800_swpno, int, 0644);
++
++#define R800_SWPNO_MIN_S	30
++#define R800_SWPNO_DEF_S	60
++#define R800_SWPNO_MAX_SSIDS	16
++
++static struct {
++	struct bcm_cfg80211 *cfg;
++	struct net_device *ndev;
++	struct alarm alarm;
++	struct work_struct work;
++	struct wakeup_source *ws;
++	u32 interval_s;
++	int n_ssids;
++	struct cfg80211_ssid ssids[R800_SWPNO_MAX_SSIDS];	/* hidden SSIDs to probe */
++	bool active;
++	bool inited;
++} r800_swpno_st;
++static DEFINE_SPINLOCK(r800_swpno_lock);
++
++static bool r800_swpno_is_active(void)
++{
++	return READ_ONCE(r800_swpno_st.active);
++}
++
++static enum alarmtimer_restart r800_swpno_alarm_fn(struct alarm *a, ktime_t now)
++{
++	if (!r800_swpno_is_active())
++		return ALARMTIMER_NORESTART;
++	/* keep the system up long enough for the escan to run and complete */
++	__pm_wakeup_event(r800_swpno_st.ws, 8000);
++	schedule_work(&r800_swpno_st.work);
++	return ALARMTIMER_NORESTART;
++}
++
++static void r800_swpno_arm(u32 delay_s)
++{
++	alarm_start_relative(&r800_swpno_st.alarm, ktime_set(delay_s, 0));
++}
++
++static void r800_swpno_work_fn(struct work_struct *w)
++{
++	struct bcm_cfg80211 *cfg = r800_swpno_st.cfg;
++	struct net_device *ndev = r800_swpno_st.ndev;
++	struct wiphy *wiphy;
++	struct cfg80211_scan_request *req;
++	unsigned long flags;
++	int err;
++
++	if (!r800_swpno_is_active() || !cfg || !ndev)
++		return;
++	wiphy = bcmcfg_to_wiphy(cfg);
++
++	mutex_lock(&cfg->scan_sync);
++	if (!r800_swpno_is_active() || !cfg->sched_scan_req) {
++		mutex_unlock(&cfg->scan_sync);
++		return;
++	}
++	if (cfg->scan_request || cfg->sched_scan_running ||
++	    wl_get_drv_status_all(cfg, SCANNING) ||
++	    wl_get_drv_status(cfg, CONNECTED, ndev)) {
++		/* busy (user scan running) or already connected: try again later */
++		mutex_unlock(&cfg->scan_sync);
++		r800_swpno_arm(R800_SWPNO_MIN_S);
++		return;
++	}
++
++	req = (struct cfg80211_scan_request *)MALLOCZ(cfg->osh, sizeof(*req));
++	if (!req) {
++		mutex_unlock(&cfg->scan_sync);
++		r800_swpno_arm(r800_swpno_st.interval_s);
++		return;
++	}
++	req->wiphy = wiphy;
++	/* n_channels = 0: all channels; ssids: broadcast + the hidden ones */
++	spin_lock_irqsave(&r800_swpno_lock, flags);
++	req->n_ssids = r800_swpno_st.n_ssids;
++	req->ssids = r800_swpno_st.n_ssids ? r800_swpno_st.ssids : NULL;
++	spin_unlock_irqrestore(&r800_swpno_lock, flags);
++
++	LOG_TS(cfg, scan_start);
++	wl_set_drv_status(cfg, SCANNING, ndev);
++	WL_INFORM_MEM(("r800 swpno: escan (%d hidden ssids, next in %us)\n",
++		req->n_ssids, r800_swpno_st.interval_s));
++	err = wl_do_escan(cfg, wiphy, ndev, req);
++	if (err) {
++		WL_ERR(("r800 swpno: escan failed %d\n", err));
++		wl_clr_drv_status(cfg, SCANNING, ndev);
++		CLR_TS(cfg, scan_start);
++	} else {
++		cfg->sched_scan_running = TRUE;
++	}
++	mutex_unlock(&cfg->scan_sync);
++	/* wl_do_escan copied the ssids into the firmware escan params */
++	MFREE(cfg->osh, req, sizeof(*req));
++	r800_swpno_arm(r800_swpno_st.interval_s);
++}
++
++static void r800_swpno_init(struct bcm_cfg80211 *cfg)
++{
++	if (r800_swpno_st.inited)
++		return;
++	alarm_init(&r800_swpno_st.alarm, ALARM_BOOTTIME, r800_swpno_alarm_fn);
++	INIT_WORK(&r800_swpno_st.work, r800_swpno_work_fn);
++	r800_swpno_st.ws = wakeup_source_register(NULL, "r800_swpno");
++	r800_swpno_st.inited = true;
++}
++
++static int r800_swpno_start(struct bcm_cfg80211 *cfg, struct net_device *dev,
++	struct cfg80211_sched_scan_request *request)
++{
++	unsigned long flags;
++	u32 interval = R800_SWPNO_DEF_S;
++	int i, n = 0;
++
++	r800_swpno_init(cfg);
++	if (request->n_scan_plans >= 1 && request->scan_plans &&
++	    request->scan_plans[0].interval)
++		interval = request->scan_plans[0].interval;
++	if (interval < R800_SWPNO_MIN_S)
++		interval = R800_SWPNO_MIN_S;
++
++	spin_lock_irqsave(&r800_swpno_lock, flags);
++	for (i = 0; i < request->n_ssids && n < R800_SWPNO_MAX_SSIDS; i++) {
++		if (!request->ssids[i].ssid_len)
++			continue;	/* wildcard: an escan always probes broadcast */
++		r800_swpno_st.ssids[n++] = request->ssids[i];
++	}
++	r800_swpno_st.n_ssids = n;
++	r800_swpno_st.cfg = cfg;
++	r800_swpno_st.ndev = dev;
++	r800_swpno_st.interval_s = interval;
++	WRITE_ONCE(r800_swpno_st.active, true);
++	spin_unlock_irqrestore(&r800_swpno_lock, flags);
++
++	WL_CFG_DRV_LOCK(&cfg->cfgdrv_lock, flags);
++	cfg->sched_scan_req = request;
++	WL_CFG_DRV_UNLOCK(&cfg->cfgdrv_lock, flags);
++
++	WL_INFORM_MEM(("r800 swpno: start, %d match sets, %d hidden ssids, every %us\n",
++		request->n_match_sets, n, interval));
++	/* first scan right away (the framework expects results soon after start) */
++	__pm_wakeup_event(r800_swpno_st.ws, 8000);
++	schedule_work(&r800_swpno_st.work);
++	return 0;
++}
++
++static void r800_swpno_stop(void)
++{
++	if (!r800_swpno_st.inited)
++		return;
++	WRITE_ONCE(r800_swpno_st.active, false);
++	alarm_try_to_cancel(&r800_swpno_st.alarm);
++	/* no cancel_work_sync: the work takes scan_sync and our caller may hold
++	 * locks the scan path takes after it. A queued work re-checks ->active
++	 * (and ->sched_scan_req) under scan_sync and returns. */
++}
++
+ int
+ wl_cfg80211_sched_scan_start(struct wiphy *wiphy,
+                              struct net_device *dev,
+@@ -3521,6 +3708,12 @@ wl_cfg80211_sched_scan_start(struct wiphy *wiphy,
+ 		}
+ 	}
+ 
++	if (r800_swpno) {
++		/* firmware has no PFN: emulate (see r800_swpno above) */
++		ret = ssid_cnt ? r800_swpno_start(cfg, dev, request) : -EINVAL;
++		goto exit;
++	}
++
+ 	if (ssid_cnt) {
+ 		if ((ret = dhd_dev_pno_set_for_ssid(dev, ssids_local, ssid_cnt,
+ 			pno_time, pno_repeat, pno_freq_expo_max,
+@@ -3598,7 +3791,10 @@ wl_cfg80211_sched_scan_stop(struct wiphy *wiphy, struct net_device *dev)
+ 	WL_DBG(("Enter \n"));
+ 	WL_PNO((">>> SCHED SCAN STOP\n"));
+ 
+-	if (dhd_dev_pno_stop_for_ssid(dev) < 0) {
++	if (r800_swpno_is_active()) {
++		r800_swpno_stop();
++		WL_INFORM_MEM(("r800 swpno: stop\n"));
++	} else if (dhd_dev_pno_stop_for_ssid(dev) < 0) {
+ 		WL_ERR(("PNO Stop for SSID failed"));
+ 	} else {
+ 		/*
+diff --git a/drivers/net/wireless/bcmdhd/Makefile b/drivers/net/wireless/bcmdhd/Makefile
+index 6a3070577..b29c5a8dc 100644
+--- a/drivers/net/wireless/bcmdhd/Makefile
++++ b/drivers/net/wireless/bcmdhd/Makefile
+@@ -173,6 +173,8 @@ DHDCFLAGS += -DWL_IFACE_COMB_NUM_CHANNELS
+ # Custom Mapping of DSCP to User Priority
+ DHDCFLAGS += -DWL_CUSTOM_MAPPING_OF_DSCP
+ # Scheduled scan (PNO)
++# r800: the BCM43012 firmware has no PFN; wl_cfgscan.c emulates scheduled scan
++# with timed escans (r800_swpno), so keep advertising it to Android.
+ DHDCFLAGS += -DWL_SCHED_SCAN
+ # Phy / System
+ DHDCFLAGS += -DCUSTOM_SET_OCLOFF
