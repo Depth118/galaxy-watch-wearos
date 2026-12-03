@@ -1,0 +1,33 @@
+thermal: exynos cpu cooling: default the cooling name when the DT has none
+
+r800.dts' cpufreq domain@0 has no "tz-cooling-name", so
+exynos_cpufreq_cooling_register() bailed out ("could not find
+tz-cooling-name") and the CPU thermal zone had no cooling device: with
+EXYNOS_THERMAL_V2 on, the GPU throttled but the CPU never did. The zone's
+cooling-maps bind by node (phandle of cpufreq/domain@0), the name is only the
+cooling device's label, so default it to "CPU" (AOSP exynos9110.dts uses
+tz-cooling-name = "CPU").
+
+Apply after r800-wearos.patch.
+
+diff --git a/drivers/thermal/samsung/cpu_cooling.c b/drivers/thermal/samsung/cpu_cooling.c
+index 779f425db..3f4863b74 100644
+--- a/drivers/thermal/samsung/cpu_cooling.c
++++ b/drivers/thermal/samsung/cpu_cooling.c
+@@ -1123,8 +1123,14 @@ exynos_cpufreq_cooling_register(struct device_node *np, const struct cpumask *cl
+ 		return ERR_PTR(-EINVAL);
+ 
+ 	if (of_property_read_string(np, "tz-cooling-name", &name)) {
+-		pr_err("%s: could not find tz-cooling-name\n", __func__);
+-		return ERR_PTR(-EINVAL);
++		/*
++		 * SM-R800: the port's DT cpufreq domain@0 lacks this property
++		 * (AOSP exynos9110.dts has tz-cooling-name = "CPU"). Binding to
++		 * the CPU thermal zone goes by node (cooling-maps phandle), the
++		 * name is only the cooling device's label, so default it.
++		 */
++		name = "CPU";
++		pr_info("%s: no tz-cooling-name, using \"%s\"\n", __func__, name);
+ 	}
+ 	strncpy(cooling_name, name, sizeof(cooling_name));
+ 
