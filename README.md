@@ -100,8 +100,13 @@ tools are in `src/`. Google's and Samsung's images go in `images/`, which git
 ignores.
 
 1. Kernel: apply `src/kernel/r800-wearos.patch` to the AOSP Exynos 9110 4.19
-   kernel and build it with `src/kernel/r800.config`. Pack it with
-   `build/mkboot.sh` and `src/dt/r800.dts`.
+   kernel, then the patches in `src/kernel/patches/` in order (each starts with
+   a description; `git apply` skips it). Build it with `src/kernel/r800.config`.
+   Pack it with `build/mkboot.sh` and `src/dt/r800.dts`. The kernel needs
+   bcmdhd built with `ANDROID_PLATFORM_VERSION` 8 or higher (the exynos-modules
+   bcmdhd Makefile passes 11), so its firmware paths get the `/vendor` prefix
+   the payload uses; without it Wi-Fi finds no firmware and the Wireless
+   download access point never starts.
 2. Payload: run `build/mkpayload-release.sh`.
 3. Package: run `build/mkrelease.sh`. It needs Samsung's combination firmware
    `COMBINATION-FT40_R800XXU1ARI2`.
