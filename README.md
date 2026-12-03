@@ -30,6 +30,11 @@ Deep sleep partially works.
 | Top | Back, or screen off on the watch face | | |
 | Bottom | Home and app list | Gemini | Power menu |
 
+The rotating bezel works like on Tizen. On the watch face and tiles each click
+moves one tile, and a fast turn runs through several tiles. In apps and lists
+it scrolls. Covering the screen with your palm turns it off (an empty file
+`/oem/r800dev/android/NO_PALM` turns that off).
+
 ## Before you flash
 
 - **Turn off Reactivation Lock and remove your Samsung account from the watch.**

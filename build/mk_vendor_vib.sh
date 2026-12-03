@@ -41,6 +41,10 @@ mkdir -p $M/usr/idc
 cp /mnt/d/r800/upstream/detent/tizen_detent.idc $M/usr/idc/tizen_detent.idc
 chmod 644 $M/usr/idc/tizen_detent.idc
 setfattr -n security.selinux -v u:object_r:vendor_file:s0 $M/usr/idc/tizen_detent.idc
+# r800keys grabs the detent and re-sends rotation on its virtual r800_rotary
+cp /mnt/d/r800/upstream/detent/r800_rotary.idc $M/usr/idc/r800_rotary.idc   # = src/tools/idc/r800_rotary.idc
+chmod 644 $M/usr/idc/r800_rotary.idc
+setfattr -n security.selinux -v u:object_r:vendor_file:s0 $M/usr/idc/r800_rotary.idc
 P=$M/etc/permissions/android.hardware.rotaryencoder.lowres.xml
 cp /mnt/d/r800/upstream/detent/android.hardware.rotaryencoder.lowres.xml $P
 chmod 644 $P; setfattr -n security.selinux -v u:object_r:vendor_configs_file:s0 $P
