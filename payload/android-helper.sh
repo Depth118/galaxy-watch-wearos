@@ -211,6 +211,20 @@ if [ -c /dev/bbd_patch ] && [ -x /oem/r800dev/tzchroot.sh ]; then
             $B dmesg | $B grep -q "Normal Booting OK" && break
             $B sleep 1
         done
+        # factory calibration (gyro bias, barometer offset, HRM EOL data), as Tizen's
+        # sensord does at startup: writing 1 to set_cal_data makes the SSP driver read
+        # /csa/sensor/* and send it to the hub (it keeps a copy and resends it after a
+        # hub reset). The driver opens those files from the writer's root, and neither
+        # Android nor the /mnt/tz chroot has /csa, so write from a throwaway root that
+        # has CSA (p1, read-only) and /sys.
+        CR=/dev/.calroot
+        $B mkdir -p $CR/csa $CR/sys $CR/bin &&
+            $B mount -t ext4 -o ro /dev/block/mmcblk0p1 $CR/csa &&
+            $B mount --bind /sys $CR/sys &&
+            $B cp $B $CR/bin/busybox &&
+            $B chroot $CR /bin/busybox sh -c "echo 1 > /sys/class/sensors/ssp_sensor/set_cal_data" &&
+            k "sensors: factory calibration sent to the hub"
+        $B umount $CR/sys 2> /dev/null; $B umount $CR/csa 2> /dev/null; $B rm -rf $CR
         CTX=/dev/r800_context
         [ -p $CTX ] || $B mkfifo $CTX
         $B chmod 666 $CTX
