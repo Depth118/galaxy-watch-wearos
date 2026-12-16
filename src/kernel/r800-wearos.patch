@@ -26419,7 +26419,7 @@ index c69626aa8..f75dd5c7a 100644
  	/* CPSR & VIDEO MODE & HPERIOD can be set only when shadow enable on */
  	/* shadow enable */
 diff --git a/drivers/video/fbdev/exynos/dpu30/decon_core.c b/drivers/video/fbdev/exynos/dpu30/decon_core.c
-index fcb2ca536..c7025ea0c 100644
+index fcb2ca536..8993204a0 100644
 --- a/drivers/video/fbdev/exynos/dpu30/decon_core.c
 +++ b/drivers/video/fbdev/exynos/dpu30/decon_core.c
 @@ -81,6 +81,25 @@ int dpu_fence_log_level = 6;
@@ -26448,7 +26448,42 @@ index fcb2ca536..c7025ea0c 100644
  int decon_systrace_enable;
  unsigned int decon_trivial;
  
-@@ -561,6 +580,15 @@ static int _decon_enable(struct decon_device *decon, enum decon_state state)
+@@ -528,25 +547,19 @@ static int _decon_enable(struct decon_device *decon, enum decon_state state)
+ 			return ret;
+ 		}
+ 
+-		if (state == DECON_STATE_DOZE &&
+-				decon->state != DECON_STATE_DOZE) {
+-			pm_relax(decon->dev);
+-			dev_warn(decon->dev, "pm_relax");
+-		}
+-		if (state != DECON_STATE_DOZE &&
+-				decon->state == DECON_STATE_DOZE) {
+-			pm_stay_awake(decon->dev);
+-			dev_warn(decon->dev, "pm_stay_awake");
+-		}
+-
++		/*
++		 * SM-R800: ON and DOZE both keep the wakeup source. decon_suspend()
++		 * rejects DOZE (it is not an off state, and hibernation is off), so
++		 * relaxing here only let the AOD update race the next suspend and
++		 * abort it with -EINVAL. The source is released when the display
++		 * reaches DOZE_SUSPEND or OFF, in _decon_disable().
++		 */
+ 		decon->state = state;
+ 		return 0;
+ 	}
+ 
+-	if (state != DECON_STATE_DOZE) {
+-		pm_stay_awake(decon->dev);
+-		dev_warn(decon->dev, "pm_stay_awake");
+-	}
++	pm_stay_awake(decon->dev);
++	dev_warn(decon->dev, "pm_stay_awake");
+ 
+ #if defined(CONFIG_EXYNOS_BTS)
+ 	decon->bts.ops->bts_acquire_bw(decon);
+@@ -561,15 +574,30 @@ static int _decon_enable(struct decon_device *decon, enum decon_state state)
  		}
  	}
  
@@ -26464,8 +26499,13 @@ index fcb2ca536..c7025ea0c 100644
  	ret = decon_set_out_sd_state(decon, state);
  	if (ret < 0) {
  		decon_err("%s decon-%d failed to set subdev %s state\n",
-@@ -568,8 +596,10 @@ static int _decon_enable(struct decon_device *decon, enum decon_state state)
- 		goto err;
+ 				__func__, decon->id, decon_state_names[state]);
+-		goto err;
++		/* HIBER inherits the wakeup source from the active state. */
++		if (decon->state == DECON_STATE_OFF ||
++		    decon->state == DECON_STATE_DOZE_SUSPEND)
++			pm_relax(decon->dev);
++		return ret;
  	}
  
 -	decon_to_init_param(decon, &p);
@@ -26477,10 +26517,23 @@ index fcb2ca536..c7025ea0c 100644
  
  	decon_to_psr_info(decon, &psr);
  
-@@ -809,7 +839,17 @@ static int _decon_disable(struct decon_device *decon, enum decon_state state)
- 		dev_warn(decon->dev, "pm_relax");
+@@ -600,7 +628,6 @@ static int _decon_enable(struct decon_device *decon, enum decon_state state)
+ 	decon->state = state;
+ 	decon_reg_set_int(decon->id, &psr, 1);
+ 
+-err:
+ 	return ret;
+ }
+ 
+@@ -804,12 +831,17 @@ static int _decon_disable(struct decon_device *decon, enum decon_state state)
+ 		goto err;
  	}
  
+-	if (decon->state != DECON_STATE_DOZE) {
+-		pm_relax(decon->dev);
+-		dev_warn(decon->dev, "pm_relax");
+-	}
+-
 -	if (decon->dt.psr_mode != DECON_VIDEO_MODE) {
 +	/*
 +	 * SM-R800: hw_te_off also selects disp-rst-in for the panel reset pin
@@ -26496,7 +26549,18 @@ index fcb2ca536..c7025ea0c 100644
  		if (decon->res.pinctrl && decon->res.hw_te_off) {
  			if (pinctrl_select_state(decon->res.pinctrl,
  						decon->res.hw_te_off)) {
-@@ -1004,8 +1044,41 @@ int decon_create_power_state_sysfs(struct decon_device *decon)
+@@ -818,7 +850,10 @@ static int _decon_disable(struct decon_device *decon, enum decon_state state)
+ 		}
+ 	}
+ 
++	/* Publish the off state before waking a suspend waiter. */
+ 	decon->state = state;
++	pm_relax(decon->dev);
++	dev_warn(decon->dev, "pm_relax");
+ 
+ #if defined(CONFIG_EXYNOS_PD)
+ 	if (decon->pm_domain) {
+@@ -1004,8 +1039,41 @@ int decon_create_power_state_sysfs(struct decon_device *decon)
  	return ret;
  }
  
@@ -26538,7 +26602,7 @@ index fcb2ca536..c7025ea0c 100644
  	sysfs_notify(&decon->dev->kobj, NULL, "decon_power_state");
  	sysfs_notify(&decon->dev->kobj, NULL, "idle_state");
  }
-@@ -1206,6 +1279,10 @@ static int decon_blank(int blank_mode, struct fb_info *info)
+@@ -1206,6 +1274,10 @@ static int decon_blank(int blank_mode, struct fb_info *info)
  	decon_hiber_block_exit(decon);
  	switch (blank_mode) {
  	case FB_BLANK_POWERDOWN:
@@ -26549,7 +26613,7 @@ index fcb2ca536..c7025ea0c 100644
  		ret = decon_displayoff(decon);
  		atomic_set(&decon->ttw_allowed, 1);
  		if (ret)
-@@ -1949,6 +2026,10 @@ static int __decon_update_regs(struct decon_device *decon, struct decon_reg_data
+@@ -1949,6 +2021,10 @@ static int __decon_update_regs(struct decon_device *decon, struct decon_reg_data
  			has_cursor_win = true;
  		}
  		/* set decon registers for each window */
@@ -26560,7 +26624,7 @@ index fcb2ca536..c7025ea0c 100644
  		decon_reg_set_window_control(decon->id, i, &regs->win_regs[i],
  						regs->win_regs[i].winmap_state);
  
-@@ -3397,8 +3478,10 @@ int decon_release(struct fb_info *info, int user)
+@@ -3397,8 +3473,10 @@ int decon_release(struct fb_info *info, int user)
  	if (decon->dt.out_type == DECON_OUT_DSI) {
  		decon_hiber_block_exit(decon);
  		/* Unused DECON state is DECON_STATE_INIT */
@@ -26572,7 +26636,7 @@ index fcb2ca536..c7025ea0c 100644
  		decon_hiber_unblock(decon);
  	}
  
-@@ -3853,6 +3936,22 @@ static int decon_acquire_window(struct decon_device *decon, int idx)
+@@ -3853,6 +3931,22 @@ static int decon_acquire_window(struct decon_device *decon, int idx)
  		win->videomode.vsync_len = lcd_info->vsa;
  		win->videomode.xres = lcd_info->xres;
  		win->videomode.yres = lcd_info->yres;
@@ -26649,7 +26713,7 @@ index 58519b004..1f093fd63 100644
  
  	return 0;
 diff --git a/drivers/video/fbdev/exynos/dpu30/dsim_drv.c b/drivers/video/fbdev/exynos/dpu30/dsim_drv.c
-index 598b7531f..57d4ffc77 100644
+index 598b7531f..119913472 100644
 --- a/drivers/video/fbdev/exynos/dpu30/dsim_drv.c
 +++ b/drivers/video/fbdev/exynos/dpu30/dsim_drv.c
 @@ -231,6 +231,9 @@ static bool dsim_is_writable_pl_fifo_status(struct dsim_device *dsim, u32 word_c
@@ -26691,7 +26755,7 @@ index 598b7531f..57d4ffc77 100644
  	}
  	return cnt;
  }
-@@ -1004,8 +1022,17 @@ static int _dsim_enable(struct dsim_device *dsim, enum dsim_state state)
+@@ -1004,8 +1022,19 @@ static int _dsim_enable(struct dsim_device *dsim, enum dsim_state state)
  		panel_ctrl = true;
  	else
  		panel_ctrl = false;
@@ -26701,15 +26765,17 @@ index 598b7531f..57d4ffc77 100644
 +	}
  	dsim_reg_init(dsim->id, &dsim->panel->lcd_info, &dsim->clks, panel_ctrl);
  	dsim_reg_start(dsim->id);
-+	r800_dsim_regs(dsim, "after start");
-+	if (dsim->state != DSIM_STATE_INIT) {
++	/* Keep the boot trace. Reinitialisation dumps are for debugging. */
++	if (dsim->state == DSIM_STATE_INIT || dsim_log_level >= 7)
++		r800_dsim_regs(dsim, "after start");
++	if (dsim->state != DSIM_STATE_INIT && dsim_log_level >= 7) {
 +		dsim_info("r800: DSIM state after re-init:\n");
 +		dsim_dump(dsim);
 +	}
  
  	dsim->state = state;
  	enable_irq(dsim->res.irq);
-@@ -1039,8 +1066,11 @@ static int dsim_enable(struct dsim_device *dsim)
+@@ -1039,8 +1068,11 @@ static int dsim_enable(struct dsim_device *dsim)
  	if (prev_state == DSIM_STATE_DOZE ||
  			prev_state == DSIM_STATE_DOZE_SUSPEND)
  		dsim_call_panel_ops(dsim, EXYNOS_PANEL_IOC_WAKE, NULL);
@@ -26722,7 +26788,7 @@ index 598b7531f..57d4ffc77 100644
  
  	dsim_info("dsim-%d %s - (state:%s -> %s)\n", dsim->id, __func__,
  			dsim_state_names[prev_state],
-@@ -1148,6 +1178,9 @@ static int dsim_disable(struct dsim_device *dsim)
+@@ -1148,6 +1180,9 @@ static int dsim_disable(struct dsim_device *dsim)
  				dsim->id, dsim_state_names[next_state], ret);
  		goto out;
  	}
@@ -26732,7 +26798,7 @@ index 598b7531f..57d4ffc77 100644
  	dsim_info("dsim-%d %s - (state:%s -> %s)\n", dsim->id, __func__,
  			dsim_state_names[prev_state],
  			dsim_state_names[dsim->state]);
-@@ -2203,13 +2236,14 @@ static int dsim_init_resources(struct dsim_device *dsim, struct platform_device
+@@ -2203,13 +2238,14 @@ static int dsim_init_resources(struct dsim_device *dsim, struct platform_device
  	}
  
  	dsim->res.irq = res->start;
